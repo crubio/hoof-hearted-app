@@ -5,12 +5,13 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 import os
+import re
 from typing import Optional
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
-from app.scraper import get_todays_tracks, check_api_health, get_track_and_race_program, FILTERED_TRACKS, todays_race_date
+from app.scraper import get_todays_tracks, check_api_health, get_track_and_race_program, todays_race_date
 
 from app.analyzer import analyze, analyze_program_json, AnalyzerError, TOKEN as ANALYZER_TOKEN
 
@@ -76,13 +77,13 @@ async def require_api_key(x_api_key: Optional[str] = Header(default=None)):
 
 
 def _normalize_track_id(track_id: str) -> str:
-    """Lowercase and validate against the supported track list before it's used
+    """Lowercase and validate the shape of a BRIS code before it's used
     anywhere -- as a cache key or interpolated into the upstream TwinSpires URL."""
     normalized = track_id.strip().lower()
-    if normalized not in FILTERED_TRACKS:
+    if not re.fullmatch(r"[a-z0-9]{2,3}", normalized):
         raise HTTPException(
             status_code=404,
-            detail=f"Unknown track_id '{track_id}'. Supported: {', '.join(sorted(FILTERED_TRACKS))}",
+            detail=f"Invalid track_id '{track_id}'. Use a brisCode from /tracks.",
         )
     return normalized
 
