@@ -364,6 +364,14 @@ def analyze_program_json(program_json: Dict[str, Any]) -> dict:
             status_code=422,
         )
 
+    # Foreign and simulcast races come through with names and odds only. Refuse those rather
+    # than spend quota on guesswork.
+    if all(r["model"]["plProbability"] is None for r in filtered_data["runners"]):
+        raise AnalyzerError(
+            "This race has no speed figures or win probabilities to analyze. Try a different race.",
+            status_code=422,
+        )
+
     # No indent -- the model doesn't need pretty-printing and it costs ~2k tokens/request.
     user_message = f"Analyze this race and provide betting recommendations:\n\n```json\n{json.dumps(filtered_data, separators=(',', ':'))}\n```"
 

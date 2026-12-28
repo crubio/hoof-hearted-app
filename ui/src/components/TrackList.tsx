@@ -5,7 +5,7 @@ interface Props {
   tracks: Track[]
 }
 
-// Track filtering happens server-side (app/scraper.py FILTERED_TRACKS) -- no separate
+// Track filtering happens server-side (app/scraper.py _is_supported_track) -- no separate
 // client-side allowlist here, so the two can't drift out of sync with each other.
 export default function TrackList({ tracks }: Props) {
   if (tracks.length === 0) {

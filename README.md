@@ -50,8 +50,9 @@ UI runs at [http://localhost:5173](http://localhost:5173)
 
 `track_id` is the BRIS code (e.g. `kee`, `op`, `cd`) — case insensitive.
 
-Supported tracks: Santa Anita (`sa`), Churchill Downs (`cd`), Belmont Park (`bel`), Keeneland (`kee`),
-Aqueduct (`aqu`), Oaklawn Park (`op`), Del Mar (`dmr`)
+`/tracks` lists every US and Canadian thoroughbred track racing today that has Brisnet data (speed
+figures, win probabilities). Harness, greyhound, overseas and simulcast cards are left out because
+the feed has no such data for them.
 
 ## Environment
 

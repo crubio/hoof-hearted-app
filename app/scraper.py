@@ -20,16 +20,20 @@ def todays_race_date() -> str:
 TODAYS_TRACKS_URL = f"{TWINSPIRES_BASE_URL}/adw/todays-tracks?affid=2800&sortOrder=nextUp"
 TRACK_PROGRAM_URL_TEMPLATE = f"{TWINSPIRES_BASE_URL}/adw/track/{{track_id}}/program?affid=2800"
 TIMEOUT = 10.0  # seconds
-# track_id -> track name. These are hardcoded tracks for demo.
-FILTERED_TRACKS = {
-    "sa": "Santa Anita",
-    "cd": "Churchill Downs",
-    "bel": "Belmont Park",
-    "kee": "Keeneland",
-    "aqu": "Aqueduct",
-    "op": "Oaklawn Park",
-    "dmr": "Del Mar"
-}
+SUPPORTED_COUNTRIES = {"USA", "CAN"}
+
+
+def _is_supported_track(track: Dict[str, Any]) -> bool:
+    """North American thoroughbred tracks that have Brisnet data (speed figures, prime power,
+    win probabilities), which the analysis depends on.
+
+    The hasBrisPick check matters: entries like "Gulfstream Simulcast" are listed as USA
+    thoroughbred but carry races from Chile or Argentina with none of that data."""
+    return (
+        track.get("type") == "Thoroughbred"
+        and track.get("hostCountry") in SUPPORTED_COUNTRIES
+        and any(race.get("hasBrisPick") for race in track.get("races") or [])
+    )
 
 
 HEADERS = {
@@ -116,12 +120,7 @@ async def get_todays_tracks() -> List[Dict[str, Any]]:
         if not isinstance(data, list):
             raise ValueError(f"Unexpected response format, got {type(data).__name__}")
 
-        filtered_data = [
-            track for track in data
-            if track.get("brisCode", "").lower() in FILTERED_TRACKS
-        ]
-
-        return filtered_data
+        return [track for track in data if _is_supported_track(track)]
 
 async def get_track_and_race_program(track_id: str, race_n: int = 1, race_date: Optional[str] = None) -> Dict[str, Any]:
     """
