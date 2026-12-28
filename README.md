@@ -6,7 +6,7 @@ AI-powered horse racing handicapper. Fetches live race program data and returns 
 
 ### API
 - **FastAPI** + **Jinja2** + **HTMX** (python web app)
-- **OpenAI SDK** → [OpenRouter](https://openrouter.ai) (free-tier `:free` models, no card required)
+- **OpenAI SDK** → [Google Gemini API](https://ai.google.dev/gemini-api/docs/openai) (free tier, no card required)
 - `uv` for dependency management
 
 ### UI
@@ -16,13 +16,13 @@ AI-powered horse racing handicapper. Fetches live race program data and returns 
 
 ## Setup
 
-**Prerequisites:** Python 3.13+, Node 18+, [`uv`](https://docs.astral.sh/uv/), an [OpenRouter](https://openrouter.ai) account.
+**Prerequisites:** Python 3.13+, Node 18+, [`uv`](https://docs.astral.sh/uv/), a [Gemini API key](https://aistudio.google.com/apikey).
 
 ```bash
 git clone <repo-url>
 cd hoof-hearted-app
 uv sync
-cp .env.example .env   # then fill in your OPENROUTER_API_KEY (openrouter.ai/settings/keys)
+cp .env.example .env   # then fill in your GEMINI_API_KEY (aistudio.google.com/apikey)
 ```
 
 ## Run
@@ -57,22 +57,18 @@ Aqueduct (`aqu`), Oaklawn Park (`op`), Del Mar (`dmr`)
 
 | Variable | Description |
 |---|---|
-| `OPENROUTER_API_KEY` | OpenRouter API key — create at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) |
-| `MODEL` | Primary model (default: `z-ai/glm-5.2:free`, verified live for prompt-compliant output). OpenRouter's own `openrouter/free` auto-router was tried and rejected — it can route to a non-chat model. |
-| `MODEL_UPGRADE` | Tried once if the primary is rate-limited and a same-model retry also fails (default: `google/gemma-4-31b-it:free`, a different lab) |
-| `MODEL_PROTOTYPE` | Optional dev model (default: `z-ai/glm-5.2:free`) |
+| `GEMINI_API_KEY` | Gemini API key — create at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| `MODEL` | Primary model (default: `gemini-3.5-flash-lite`) |
+| `MODEL_UPGRADE` | Fallback when the primary is retired, times out, or is still rate-limited/overloaded after one retry (default: `gemini-3.1-flash-lite`) |
+| `REASONING_EFFORT` / `REASONING_EFFORT_UPGRADE` | Reasoning effort for each (defaults: `high` / `medium`) |
+| `MODEL_PROTOTYPE` | Optional dev model (default: `gemini-3.5-flash-lite`) |
 | `DEV` | Set to `true` to use `MODEL_PROTOTYPE` |
-| `OPENROUTER_SITE_URL` / `OPENROUTER_SITE_NAME` | Optional attribution headers for OpenRouter's leaderboards — cosmetic only |
 | `VITE_API_URL` | UI API base URL (default: `http://localhost:8000`) |
 | `ANALYZE_API_KEY` | Optional shared secret required as `X-API-Key` on `/analyze*` routes. Unset by default; set before deploying anywhere public. |
 | `ALLOWED_ORIGINS` | Comma-separated extra CORS origins, beyond `localhost:5173`/`4173` |
 | `CACHE_TTL_SECONDS` | How long a fetched race program stays cached in memory (default: `300`) |
 
-**Free tier limits:** OpenRouter's `:free` models allow 50 requests/day per account by default,
-or 1000/day once you've purchased $10+ in lifetime credit (the free models themselves stay $0
-either way — the credit only raises the daily cap). Free-tier 429s are often a transient
-shared-provider-pool limit rather than the daily cap — `analyze()`/`analyze_program_json()`
-honor the provider's `Retry-After` hint and retry the same model once before falling back to
-`MODEL_UPGRADE`. The free model roster itself rotates roughly weekly; if `MODEL` or
-`MODEL_UPGRADE` stop working, check [openrouter.ai/models?max_price=0](https://openrouter.ai/models?max_price=0)
-for a current replacement.
+**Free tier limits:** Google sets free quotas per project and per model, and shows yours only in
+[AI Studio](https://aistudio.google.com/rate-limit). Third-party reports put Flash-Lite around 500
+requests/day; the larger Flash models get far fewer. Keep the key's project off billing to stay on
+the free tier. Google may use free-tier prompts to improve its products.

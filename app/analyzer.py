@@ -4,28 +4,36 @@ import time
 import json
 from datetime import datetime
 from typing import Dict, Any
-from openai import OpenAI, RateLimitError, AuthenticationError, APIError
+from openai import (
+    OpenAI,
+    APIConnectionError,
+    APIError,
+    AuthenticationError,
+    InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from dotenv import load_dotenv
 
 from app.scraper import RACETRACK_TZ
 
 load_dotenv()
 
-# OpenRouter (https://openrouter.ai) -- OpenAI-SDK compatible, gives access to genuinely free
-# ":free"-tagged models. The free roster rotates roughly weekly, and OpenRouter's own
-# "openrouter/free" auto-router alias was tested and rejected: it can route a request to a
-# non-chat model (observed landing on a content-safety classifier that refused the whole
-# task). MODEL/MODEL_UPGRADE below are two specific, verified-working chat models from
-# different labs instead -- update them if OpenRouter's roster moves on; check current free
-# models at https://openrouter.ai/models?max_price=0 or via GET /api/v1/models.
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-TOKEN = os.getenv("OPENROUTER_API_KEY")
+# Google Gemini API free tier, called through its OpenAI-compatible endpoint. Quotas are per
+# model, so MODEL_UPGRADE has its own daily allowance when MODEL's runs out. The bigger Flash
+# models are also free but were frequently 503 "high demand" when tested; Flash-Lite was not.
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+TOKEN = os.getenv("GEMINI_API_KEY")
 DEV_MODE = os.getenv("DEV", "false").lower() == "true"
-LLM = os.getenv("MODEL_PROTOTYPE", "z-ai/glm-5.2:free") if DEV_MODE else os.getenv("MODEL", "z-ai/glm-5.2:free")
-LLM_UPGRADE = os.getenv("MODEL_UPGRADE", "google/gemma-4-31b-it:free")
-
-OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "")
-OPENROUTER_SITE_NAME = os.getenv("OPENROUTER_SITE_NAME", "Hoof Hearted")
+LLM = os.getenv("MODEL_PROTOTYPE", "gemini-3.5-flash-lite") if DEV_MODE else os.getenv("MODEL", "gemini-3.5-flash-lite")
+LLM_UPGRADE = os.getenv("MODEL_UPGRADE", "gemini-3.1-flash-lite")
+# "high" costs a few extra seconds but reasoned about odds value better than "low" in testing.
+REASONING_EFFORT = os.getenv("REASONING_EFFORT", "high")
+# The fallback runs lower: on "high", 3.1 Flash-Lite sometimes reasoned past max_tokens and
+# got cut off mid-answer.
+REASONING_EFFORT_UPGRADE = os.getenv("REASONING_EFFORT_UPGRADE", "medium")
+REQUEST_TIMEOUT_SECONDS = 60
 
 
 def _current_year() -> int:
@@ -35,29 +43,19 @@ def _current_year() -> int:
     return datetime.now(RACETRACK_TZ).year
 
 
-def _completion_params(model: str, messages: list, max_tokens: int, temperature: float = 0.3) -> dict:
-    """OpenAI's gpt-5 and o-series reasoning models (o1, o3, o4-mini, ...) reject `temperature`
-    and `max_tokens` -- they only accept `max_completion_tokens`. Match only that specific
-    naming pattern, not any model starting with "o" -- "openrouter/free" and "openai/gpt-4o"
-    both start with "o" too but are NOT reasoning models and need the standard params."""
-    if model.startswith("gpt-5") or re.match(r"^o[0-9]", model):
-        return {"messages": messages, "max_completion_tokens": max_tokens}
-    return {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+def _create_client() -> OpenAI:
+    # max_retries=0: _create_completion_with_fallback does its own retry and fallback.
+    return OpenAI(
+        base_url=GEMINI_BASE_URL,
+        api_key=TOKEN or "missing",  # the SDK refuses to construct without one; Gemini rejects it
+        max_retries=0,
+        timeout=REQUEST_TIMEOUT_SECONDS,
+    )
 
 
-def _extra_headers() -> dict:
-    """OpenRouter attribution headers -- optional, only sent if configured."""
-    headers = {"X-Title": OPENROUTER_SITE_NAME}
-    if OPENROUTER_SITE_URL:
-        headers["HTTP-Referer"] = OPENROUTER_SITE_URL
-    return headers
-
-
-def _retry_delay_seconds(e: RateLimitError, default: float = 3.0, cap: float = 8.0) -> float:
-    """Free-tier 429s on OpenRouter are frequently a transient shared-provider-pool limit
-    (observed: `limit_source: upstream_provider_shared_pool`, `retry_after_seconds: 5`) that
-    clears in seconds -- not the account's daily cap. Honor the provider's own hint instead
-    of guessing, capped so a single request can't stall the whole handler indefinitely."""
+def _retry_delay_seconds(e: APIError, default: float = 3.0, cap: float = 8.0) -> float:
+    """Honor the provider's Retry-After hint when there is one, capped so a single request
+    can't stall the whole handler indefinitely."""
     try:
         header_val = e.response.headers.get("retry-after")
         if header_val:
@@ -68,25 +66,31 @@ def _retry_delay_seconds(e: RateLimitError, default: float = 3.0, cap: float = 8
 
 
 def _create_completion_with_fallback(client: OpenAI, model: str, model_upgrade: str, messages: list, max_tokens: int):
-    """Call the primary model; on a rate limit, briefly honor the provider's Retry-After hint
-    and retry the SAME model once (most free-tier 429s are a transient shared-pool limit that
-    clears quickly, and retrying the same model avoids landing on a worse one). If that also
-    rate-limits, fall back to `model_upgrade`. Returns (response, model_actually_used)."""
-    def _call(model_name: str):
+    """Call the primary model. On a rate limit or 5xx (overloaded), wait briefly and retry it
+    once, then fall back to `model_upgrade`. On a 404 (model retired) or a timeout/connection
+    failure, skip the retry and fall back immediately. Returns (response, model_actually_used)."""
+    def _call(model_name: str, effort: str = REASONING_EFFORT):
         return client.chat.completions.create(
-            model=model_name, extra_headers=_extra_headers(), **_completion_params(model_name, messages, max_tokens)
+            model=model_name,
+            messages=messages,
+            temperature=0.3,
+            max_tokens=max_tokens,
+            reasoning_effort=effort,
         )
 
     try:
         return _call(model), model
-    except RateLimitError as e:
+    except (NotFoundError, APIConnectionError):
+        if model_upgrade == model:
+            raise
+    except (RateLimitError, InternalServerError) as e:
         time.sleep(_retry_delay_seconds(e))
         try:
             return _call(model), model
-        except RateLimitError:
+        except (RateLimitError, InternalServerError, APIConnectionError):
             if model_upgrade == model:
                 raise
-            return _call(model_upgrade), model_upgrade
+    return _call(model_upgrade, REASONING_EFFORT_UPGRADE), model_upgrade
 
 
 class AnalyzerError(Exception):
@@ -346,14 +350,10 @@ tables — they will not render as tables for the reader. Refer to every horse a
 
 def analyze_program_json(program_json: Dict[str, Any]) -> dict:
     """Analyze structured race program data in JSON format. Returns dict with keys: text, model, prompt_tokens, completion_tokens, total_tokens, elapsed_ms."""
-    token = TOKEN
     model = LLM
     model_upgrade = LLM_UPGRADE
 
-    client = OpenAI(
-      base_url=OPENROUTER_BASE_URL,
-      api_key=token,
-    )
+    client = _create_client()
 
     filtered_data = _filter_program_data(program_json)
 
@@ -372,10 +372,8 @@ def analyze_program_json(program_json: Dict[str, Any]) -> dict:
         {"role": "user", "content": user_message}
     ]
 
-    # 8000: an 11-runner field with a full per-horse Contenders line plus six reasoning
-    # sections routinely needs 4000-7000+ completion tokens on the free models tested --
-    # 4000 was observed truncating mid-Contenders on a real run.
-    max_tokens = 8000
+    # Reasoning tokens count toward this cap, so leave plenty of headroom over the ~1500-token answer.
+    max_tokens = 16000
 
     try:
         start = time.monotonic()
@@ -405,14 +403,14 @@ def analyze_program_json(program_json: Dict[str, Any]) -> dict:
         }
     except AnalyzerError:
         raise
-    except AuthenticationError:
+    except (AuthenticationError, PermissionDeniedError):
         raise AnalyzerError(
-            "OpenRouter authentication failed. Check that OPENROUTER_API_KEY is set correctly.",
+            "Gemini authentication failed. Check that GEMINI_API_KEY is set correctly.",
             status_code=401,
         )
     except RateLimitError:
         raise AnalyzerError(
-            "OpenRouter free-tier requests are rate-limited (50/day by default, 1000/day with $10+ lifetime credit). Try again later.",
+            "The free Gemini quota is used up for now. Try again in a minute; if it keeps failing, the daily limit resets at midnight Pacific.",
             status_code=429,
         )
     except APIError as e:
@@ -424,21 +422,17 @@ def analyze(raw_text: str) -> dict:
     """Returns a dict with keys: text, model, prompt_tokens, completion_tokens, total_tokens, elapsed_ms."""
     _validate_input(raw_text)
 
-    token = TOKEN
     model = LLM
     model_upgrade = LLM_UPGRADE
 
-    client = OpenAI(
-        base_url=OPENROUTER_BASE_URL,
-        api_key=token,
-    )
+    client = _create_client()
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": raw_text},
     ]
 
-    max_tokens = 1500
+    max_tokens = 8000  # includes reasoning tokens
 
     try:
         start = time.monotonic()
@@ -469,14 +463,14 @@ def analyze(raw_text: str) -> dict:
 
     except AnalyzerError:
         raise
-    except AuthenticationError:
+    except (AuthenticationError, PermissionDeniedError):
         raise AnalyzerError(
-            "OpenRouter authentication failed. Check that OPENROUTER_API_KEY is set correctly.",
+            "Gemini authentication failed. Check that GEMINI_API_KEY is set correctly.",
             status_code=401,
         )
     except RateLimitError:
         raise AnalyzerError(
-            "OpenRouter free-tier requests are rate-limited (50/day by default, 1000/day with $10+ lifetime credit). You've hit the daily request cap -- try again later.",
+            "The free Gemini quota is used up for now. Try again in a minute; if it keeps failing, the daily limit resets at midnight Pacific.",
             status_code=429,
         )
     except APIError as e:

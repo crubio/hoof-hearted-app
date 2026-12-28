@@ -132,7 +132,7 @@ async def api_health_check():
     Check if public data is available, and whether an LLM token is configured.
     Returns 200 if healthy, 503 if unhealthy, and includes details about response time and any errors.
 
-    Note: `llm_configured` only checks that OPENROUTER_API_KEY is set, not that it is still valid --
+    Note: `llm_configured` only checks that GEMINI_API_KEY is set, not that it is still valid --
     verifying the token against the model API would spend part of the shared daily quota.
     """
     health_status = await check_api_health()
@@ -199,14 +199,14 @@ async def analyze_race_program(track_id: str, race_n: int):
         "track": "KEE",
         "race": 6,
         "cache_hit": true,
-        "model": "z-ai/glm-5.2:free",
-        "tokens": { "prompt": 7160, "completion": 6513, "total": 13673 },
-        "elapsed_ms": 31500
+        "model": "gemini-3.5-flash-lite",
+        "tokens": { "prompt": 7536, "completion": 1313, "total": 11919 },
+        "elapsed_ms": 12643
       },
       "analysis": "## Contenders\\n..."
     }
     ```
-    Free-tier models are noticeably slower than a paid API — 20-40s per analysis is typical.
+    Expect roughly 10-20s per analysis. `total` includes the model's reasoning tokens.
     Analysis is returned as a markdown string. If `ANALYZE_API_KEY` is set, requires a matching
     `X-API-Key` header — this endpoint spends the shared daily model quota.
     '''
