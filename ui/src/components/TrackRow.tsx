@@ -92,7 +92,7 @@ export default function TrackRow({ track }: Props) {
       )}
 
       {isPending && (
-        <p className="pending"><strong>Running AI analysis — free-tier models can take 20–40 seconds...</strong></p>
+        <p className="pending"><strong>Running AI analysis — this usually takes 10–20 seconds...</strong></p>
       )}
 
       {analysis && expanded && (
